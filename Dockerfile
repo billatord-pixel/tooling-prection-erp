@@ -6,13 +6,16 @@ WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1 NEXT_BUILD_DIR=.next TP_STANDALONE=1
 ADD tooling-prection-source.tar.gz /app/
 RUN corepack enable && pnpm install --frozen-lockfile && pnpm db:generate && pnpm build
-# Keep dynamic PDFKit imports (standard fonts) together with their package exports.
-RUN set -eu; pkg="$(readlink -f node_modules/pdfkit)"; dest=".next/standalone/${pkg#/app/}"; mkdir -p "$dest"; cp -a "$pkg/." "$dest/"; cd .next/standalone/node_modules; if [ -e pdfkit ] || [ -L pdfkit ]; then mv pdfkit pdfkit-traced; fi; ln -s "${pkg#/app/node_modules/}" pdfkit
+# Reuse the build store to retain dynamic imports without shipping development tools.
+RUN mkdir /prod && cp package.json pnpm-lock.yaml pnpm-workspace.yaml /prod/ && cd /prod && pnpm install --offline --prod --ignore-scripts --frozen-lockfile
+RUN set -eu; src="$(readlink -f node_modules/@prisma/client)/../../.prisma"; dst="$(readlink -f /prod/node_modules/@prisma/client)/../../.prisma"; cp -a "$src" "$dst"
 
 FROM base
 WORKDIR /app
 ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
-COPY --from=build /app/.next/standalone ./
+COPY --from=build /prod/node_modules ./node_modules
+COPY --from=build /app/.next/standalone/.next ./.next
+COPY --from=build /app/.next/standalone/server.js /app/package.json ./
 COPY --from=build /app/.next/static ./.next/static
 COPY --from=build /app/public ./public
 RUN node --input-type=module -e "import PDFDocument from 'pdfkit'; const doc=new PDFDocument();doc.font('Helvetica-Bold').text('Tooling Prection');doc.end()"
